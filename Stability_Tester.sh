@@ -13,7 +13,7 @@ CUR_TTY="/dev/tty0"
 [ ! -w "$CUR_TTY" ] && CUR_TTY="/dev/tty1"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOG_FILE="$SCRIPT_DIR/stability_error.log"
+LOG_FILE="$SCRIPT_DIR/stability_test.log"
 DURATION=600 # 10 minutes in seconds
 
 if [ "$EUID" -ne 0 ]; then
@@ -24,6 +24,10 @@ export TERM=linux
 export LC_ALL=C
 $ESUDO chmod 666 "$CUR_TTY" 2>/dev/null
 printf "\033c" > "$CUR_TTY"
+
+RED_WARN=$'\033[31m\033[1m'
+RESET_CLR=$'\033[0m'
+WARNING_TEXT="This tests stress on your hardware, though highly extremely unlikely to lead to hardware damage, run at your own risk!"
 
 cleanup() {
   pkill -P $$ 2>/dev/null
@@ -126,103 +130,6 @@ while True:
 ' 2>/dev/null || sleep 4
   else
     read -t 5 -r _ <"$CUR_TTY" 2>/dev/null || sleep 4
-  fi
-}
-
-confirm_risk_disclaimer() {
-  local TEST_LABEL="$1"
-  local RED=$'\033[31m\033[1m'
-  local RESET=$'\033[0m'
-
-  printf "\033c" > "$CUR_TTY" 2>/dev/null || true
-  {
-    echo "=========================================="
-    echo "   Stability Tester by AnubisWithCoffee"
-    echo "   DISCLAIMER: $TEST_LABEL"
-    echo "=========================================="
-    echo ""
-    printf "%b\n" "${RED}This stress tests your hardware, though highly unlikely to lead to hardware damage, run at your own risk!${RESET}"
-    echo ""
-    echo "  Press A to confirm and start"
-    echo "  Press B to cancel and exit to menu"
-  } > "$CUR_TTY"
-
-  local rc=0
-  if command -v python3 >/dev/null 2>&1; then
-    export LOG_FILE
-    python3 -c '
-import fcntl, glob, os, select, struct, sys
-
-FMT = "16sHHi"
-SZ = struct.calcsize(FMT)
-EV_KEY = 1
-LOG_PATH = os.environ.get("LOG_FILE", "stability_error.log")
-
-devs = []
-for p in sorted(glob.glob("/dev/input/event*")):
-    try:
-        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
-        # Drain any stale events left over from menu selection
-        while True:
-            try:
-                chunk = os.read(fd, SZ * 32)
-                if not chunk:
-                    break
-            except BlockingIOError:
-                break
-            except OSError:
-                break
-        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
-        fcntl.fcntl(fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
-        devs.append((p, os.fdopen(fd, "rb", buffering=0)))
-    except OSError:
-        pass
-
-if not devs:
-    sys.exit(0)
-
-fobjs = [f for _, f in devs]
-path_by_fileno = {f.fileno(): p for p, f in devs}
-
-while True:
-    r, _, _ = select.select(fobjs, [], [], 0.2)
-    for f in r:
-        try:
-            data = f.read(SZ)
-        except OSError:
-            continue
-        while len(data) == SZ:
-            _, t, c, v = struct.unpack(FMT, data)
-            if t == EV_KEY and v in (1, 2):
-                try:
-                    with open(LOG_PATH, "a") as lf:
-                        lf.write(f"[INPUT DEBUG] dev={path_by_fileno.get(f.fileno())} type={t} code={c} val={v}\n")
-                except OSError:
-                    pass
-                # On R36S/dArkOSen, physical A often maps to 305 (BTN_EAST) and B to 304 (BTN_SOUTH) or 306/307/308
-                if c in (304, 315, 28, 96):
-                    sys.exit(1)
-                if c in (305, 306, 307, 308, 314):
-                    sys.exit(0)
-            try:
-                data = f.read(SZ)
-            except OSError:
-                break
-' 2>/dev/null
-    rc=$?
-  else
-    local key=""
-    IFS= read -rsn1 key <"$CUR_TTY" 2>/dev/null || rc=0
-    case "$key" in
-      b|B) rc=1 ;;
-      *) rc=0 ;;
-    esac
-  fi
-
-  if [ "$rc" -eq 0 ]; then
-    return 0
-  else
-    return 1
   fi
 }
 
@@ -331,7 +238,7 @@ run_countdown_monitor() {
     show_message "RESULT: PASS" "[ PASS ] $TEST_NAME Completed!\n\nDuration: 10 Minutes\nFinal Temp: $FINAL_TEMP\nErrors: 0 detected"
   else
     echo "[$TEST_NAME FAIL] $(date): $FAIL_REASON" >> "$LOG_FILE"
-    show_message "RESULT: FAIL" "[ FAIL ] $TEST_NAME Failed!\n\nReason:\n$FAIL_REASON\n\nFinal Temp: $FINAL_TEMP\nSaved to: stability_error.log"
+    show_message "RESULT: FAIL" "[ FAIL ] $TEST_NAME Failed!\n\nReason:\n$FAIL_REASON\n\nFinal Temp: $FINAL_TEMP\nSaved to: stability_test.log"
   fi
 }
 
@@ -370,9 +277,6 @@ while True:
 }
 
 test_cpu() {
-  if ! confirm_risk_disclaimer "CPU Stability Test"; then
-    return 0
-  fi
   local PIDS
   PIDS=$(start_cpu_workers)
   run_countdown_monitor "CPU (4 Cores)" "$PIDS" "cpu"
@@ -380,9 +284,6 @@ test_cpu() {
 }
 
 test_ram() {
-  if ! confirm_risk_disclaimer "RAM Stability Test"; then
-    return 0
-  fi
   local PIDS
   if ! PIDS=$(start_ram_workers); then
     show_message "ERROR" "Neither memtester nor python3 was found."
@@ -464,6 +365,8 @@ draw_menu_screen() {
     [ "$SEL" -eq 1 ] && echo " > [1] CPU Stability Test (All 4 Cores)" || echo "   [1] CPU Stability Test (All 4 Cores)"
     [ "$SEL" -eq 2 ] && echo " > [2] RAM Stability Test (Bit-Pattern Verify)" || echo "   [2] RAM Stability Test (Bit-Pattern Verify)"
     [ "$SEL" -eq 3 ] && echo " > [3] Exit" || echo "   [3] Exit"
+    echo ""
+    printf "${RED_WARN}%s${RESET_CLR}\n" "$WARNING_TEXT"
     echo ""
     echo "Use D-Pad Up/Down and press A / B / Start"
   } > "$CUR_TTY"
