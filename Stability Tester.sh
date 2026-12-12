@@ -61,16 +61,16 @@ get_cpu_clk() {
   fi
 }
 
-get_gpu_clk() {
-  local GPU_FILE=""
-  for p in /sys/class/devfreq/*mali*/cur_freq /sys/class/devfreq/*gpu*/cur_freq /sys/devices/platform/*.gpu/devfreq/*/cur_freq; do
+get_ram_clk() {
+  local RAM_FILE=""
+  for p in /sys/class/devfreq/*dmc*/cur_freq /sys/class/devfreq/*ddr*/cur_freq /sys/devices/platform/*dmc*/devfreq/*/cur_freq /sys/devices/platform/*ddr*/devfreq/*/cur_freq; do
     if [ -r "$p" ]; then
-      GPU_FILE="$p"
+      RAM_FILE="$p"
       break
     fi
   done
-  if [ -n "$GPU_FILE" ]; then
-    awk '{printf "%d MHz", $1/1000000}' "$GPU_FILE" 2>/dev/null || echo "N/A"
+  if [ -n "$RAM_FILE" ]; then
+    awk '{val=$1; if (val > 1000000) printf "%d MHz", val/1000000; else if (val > 1000) printf "%d MHz", val/1000; else printf "%d MHz", val}' "$RAM_FILE" 2>/dev/null || echo "N/A"
   else
     echo "N/A"
   fi
@@ -194,7 +194,7 @@ run_countdown_monitor() {
     if [ "$MONITOR_MODE" = "CPU" ]; then
       CLK_LINE="  CPU Clock      : $(get_cpu_clk)"
     else
-      CLK_LINE="  GPU Clock      : $(get_gpu_clk)"
+      CLK_LINE="  RAM Clock      : $(get_ram_clk)"
     fi
 
     printf "\033c" > "$CUR_TTY" 2>/dev/null || true
@@ -264,7 +264,7 @@ while True:
     show_message "ERROR" "Neither memtester nor python3 was found."
     return
   fi
-  run_countdown_monitor "RAM (Memory)" "$PIDS" "GPU_CLK"
+  run_countdown_monitor "RAM (Memory)" "$PIDS" "RAM"
 }
 
 prompt_menu_choice() {
